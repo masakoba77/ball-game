@@ -277,6 +277,10 @@
     state = 'over';
     shake = 0.4;
     flash = FLASH_TIME;
+    // ぶつかったときに振動（対応しているスマホのみ。iPhone の Safari は非対応）
+    try {
+      if (navigator.vibrate && matchMedia('(pointer: coarse)').matches) navigator.vibrate([120, 60, 220]);
+    } catch (e) { /* 振動できなくても遊べる */ }
     const s = Math.floor(score);
     if (s > best) {
       best = s;
