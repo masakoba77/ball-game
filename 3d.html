@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>バレリーナのよけゲーム（3D）</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="theme-color" content="#1b1430">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="バレリーナ">
+<meta name="claude:search" content="バレリーナを3Dの舞台で左右に動かしてジャンプし、上から落ちてくる障害物や奥から転がってくる小道具をよける3Dアクションゲーム。キーボード、マウス、タッチで操作し、スコアとベストスコアを競う。避けゲーム、ドッジゲーム、ballet dodge 3D game。">
+<style>
+  html, body {
+    margin: 0; height: 100%; background: #1b1430;
+    display: flex; align-items: center; justify-content: center;
+    overflow: hidden; font-family: "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif;
+    user-select: none; -webkit-user-select: none; touch-action: none;
+  }
+  #wrap { position: relative; height: 100vh; aspect-ratio: 2 / 3; max-width: 100vw; border-radius: 12px; overflow: hidden; box-shadow: 0 10px 40px rgba(0,0,0,.5); }
+  #wrap canvas { width: 100%; height: 100%; display: block; }
+  #hud { position: absolute; left: 14px; top: 12px; color: #fff; pointer-events: none; text-shadow: 0 1px 3px rgba(0,0,0,.5); }
+  #score { font-size: 22px; font-weight: bold; }
+  #best { font-size: 14px; opacity: .75; }
+  #menu { position: absolute; inset: 0; pointer-events: none; display: flex; flex-direction: column; align-items: center; justify-content: center;
+          background: rgba(10,6,20,.6); color: #fff; text-align: center; padding: 20px; box-sizing: border-box; }
+  #menu h1 { font-size: 30px; margin: 0 0 16px; }
+  #menu p { margin: 6px 0; font-size: 16px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c"></canvas>
+  <div id="hud"><div id="score">スコア 0</div><div id="best">ベスト 0</div></div>
+  <div id="menu"><h1 id="title"></h1><div id="lines"></div></div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(() => {
+  // ---------- 定数（単位は「1 = 人の高さの約半分」の感覚） ----------
+  const GRAVITY = 25;          // 重力
+  const JUMP_V = 7.2;          // ジャンプの初速（最大の高さ 約1.0）
+  const SPEED = 6;             // 横移動の速さ
+  const LIMIT = 3.2;           // 舞台の横の端
+  const DX = 0.35, DZ = 0.3, DH = 2.0; // ダンサーの当たり判定（横・奥行き・高さ）
+
+  const canvas = document.getElementById('c');
+  const scoreEl = document.getElementById('score');
+  const bestEl = document.getElementById('best');
+  const menuEl = document.getElementById('menu');
+  const titleEl = document.getElementById('title');
+  const linesEl = document.getElementById('lines');
+
+  // ---------- 描画の準備 ----------
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(400, 600, false);
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x2a1d4a);
+  scene.fog = new THREE.Fog(0x2a1d4a, 20, 62);
+
+  const camera = new THREE.PerspectiveCamera(55, 2 / 3, 0.1, 200);
+  camera.position.set(0, 5, 11);
+
+  scene.add(new THREE.AmbientLight(0x8a7ab0, 0.7));
+  const sun = new THREE.DirectionalLight(0xffffff, 0.6);
+  sun.position.set(2, 8, 6);
+  scene.add(sun);
+  const spot = new THREE.SpotLight(0xfff3c4, 1.5, 40, Math.PI / 6, 0.5, 1);
+  spot.position.set(0, 12, 4);
+  spot.target.position.set(0, 0, 0);
+  scene.add(spot, spot.target);
+
+  // 舞台（奥に長い床）
+  const floor = new THREE.Mesh(
+    new THREE.PlaneGeometry(14, 100),
+    new THREE.MeshLambertMaterial({ color: 0x6b4a2b })
+  );
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.z = -40;
+  scene.add(floor);
+
+  // 床板の線
+  const linePts = [];
+  for (let z = -90; z <= 2; z += 1.5) linePts.push(-7, 0.01, z, 7, 0.01, z);
+  for (let x = -7; x <= 7; x += 1) linePts.push(x, 0.01, -90, x, 0.01, 2);
+  const lineGeo = new THREE.BufferGeometry();
+  lineGeo.setAttribute('position', new THREE.Float32BufferAttribute(linePts, 3));
+  scene.add(new THREE.LineSegments(lineGeo, new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.2 })));
+
+  // 奥の幕
+  const curtain = new THREE.Mesh(
+    new THREE.PlaneGeometry(40, 30),
+    new THREE.MeshLambertMaterial({ color: 0x4a2a5e })
+  );
+  curtain.position.set(0, 12, -88);
+  scene.add(curtain);
+
+  // ---------- バレリーナ（簡単な立体で組み立て） ----------
+  const lam = c => new THREE.MeshLambertMaterial({ color: c });
+  const dancer = new THREE.Group();     // 足元が原点
+  const body = new THREE.Group();       // 傾けるための親
+  dancer.add(body);
+
+  // 脚とトウシューズ
+  const legGeo = new THREE.CylinderGeometry(0.05, 0.05, 0.95, 8);
+  const shoeGeo = new THREE.SphereGeometry(0.08, 8, 6);
+  for (const s of [-1, 1]) {
+    const leg = new THREE.Mesh(legGeo, lam(0xf2d7c4));
+    leg.position.set(s * 0.1, 0.5, 0);
+    body.add(leg);
+    const shoe = new THREE.Mesh(shoeGeo, lam(0xf6e7dc));
+    shoe.scale.set(0.9, 0.45, 1.6);
+    shoe.position.set(s * 0.1, 0.03, 0.05);
+    body.add(shoe);
+  }
+
+  // チュチュ（2層）
+  const tutu1 = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.72, 0.22, 28), lam(0xff6fa8));
+  tutu1.position.y = 1.0;
+  body.add(tutu1);
+  const tutu2 = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.6, 0.14, 28), lam(0xffb3d1));
+  tutu2.position.y = 1.12;
+  body.add(tutu2);
+
+  // レオタード（胴体）
+  const bodice = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.26, 0.46, 16), lam(0xc2185b));
+  bodice.position.y = 1.38;
+  body.add(bodice);
+
+  // 腕（肩を支点に回る）
+  const armGeo = new THREE.CylinderGeometry(0.05, 0.045, 0.62, 8);
+  const arms = [];
+  for (const s of [-1, 1]) {
+    const pivot = new THREE.Group();
+    pivot.position.set(s * 0.22, 1.56, 0);
+    const arm = new THREE.Mesh(armGeo, lam(0xf2d7c4));
+    arm.position.y = -0.31;
+    pivot.add(arm);
+    body.add(pivot);
+    arms.push({ pivot, side: s });
+  }
+
+  // 頭・髪・お団子
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.19, 16, 12), lam(0xf2d7c4));
+  head.position.y = 1.85;
+  body.add(head);
+  const hairCap = new THREE.Mesh(
+    new THREE.SphereGeometry(0.2, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.5),
+    lam(0x3b2a1e)
+  );
+  hairCap.position.y = 1.87;
+  body.add(hairCap);
+  const bun = new THREE.Mesh(new THREE.SphereGeometry(0.1, 12, 8), lam(0x3b2a1e));
+  bun.position.set(0, 2.0, -0.12);
+  body.add(bun);
+
+  scene.add(dancer);
+
+  // 足元の影
+  const shadow = new THREE.Mesh(
+    new THREE.CircleGeometry(0.6, 24),
+    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.3, depthWrite: false })
+  );
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.y = 0.01;
+  scene.add(shadow);
+
+  // ---------- 稲妻（ぶつかった瞬間に一瞬光る） ----------
+  const BOLT_POINTS = 12;
+  const BOLT_COUNT = 3;
+  const bolts = [];
+  for (let k = 0; k < BOLT_COUNT; k++) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(BOLT_POINTS * 3), 3));
+    const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: k === 0 ? 0xffffff : 0xcfe9ff }));
+    line.frustumCulled = false;
+    line.visible = false;
+    line.position.x = (k - 1) * 0.03; // 少しずらして太く見せる
+    scene.add(line);
+    bolts.push(line);
+  }
+  const BG_BASE = new THREE.Color(0x2a1d4a);
+  const BG_FLASH = new THREE.Color(0xf4f8ff);
+  const FLASH_TIME = 0.45;   // 稲妻が見えている時間（秒）
+  let flash = 0;
+
+  // f は光の強さ（1 → 0）。ギザギザの線を毎フレーム作り直す
+  function updateBolts(f) {
+    for (const line of bolts) {
+      const visible = f > 0 && Math.random() < 0.75; // ちらつかせる
+      line.visible = visible;
+      if (!visible) continue;
+      const pos = line.geometry.attributes.position.array;
+      const topX = dancerX + (Math.random() - 0.5) * 4;
+      const topY = 12;
+      const botX = dancerX;
+      const botY = jumpH + 2.2;
+      for (let i = 0; i < BOLT_POINTS; i++) {
+        const t = i / (BOLT_POINTS - 1);
+        const edge = i === 0 || i === BOLT_POINTS - 1;
+        pos[i * 3] = topX + (botX - topX) * t + (edge ? 0 : (Math.random() - 0.5) * 0.8);
+        pos[i * 3 + 1] = topY + (botY - topY) * t;
+        pos[i * 3 + 2] = edge ? 0 : (Math.random() - 0.5) * 0.3;
+      }
+      line.geometry.attributes.position.needsUpdate = true;
+    }
+  }
+
+  // ---------- 障害物 ----------
+  const COLORS = [0x7a6c8f, 0x5f8fa3, 0xa2785b, 0x8b5e83, 0x6c8c6a];
+  const randColor = () => COLORS[Math.floor(Math.random() * COLORS.length)];
+  let falling = [];   // 上から落ちてくるもの（左右によける）
+  let rolling = [];   // 奥から転がってくる箱（ジャンプでこえる）
+
+  function spawnFalling() {
+    const r = 0.25 + Math.random() * 0.2;
+    const mesh = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 0), lam(randColor()));
+    mesh.position.set((Math.random() - 0.5) * LIMIT * 2, 9.5, 0);
+    scene.add(mesh);
+    falling.push({ mesh, r, vy: Math.min(8, 3.5 + elapsed * 0.03) });
+  }
+
+  function spawnRolling() {
+    const w = 0.6 + Math.random() * 0.4;
+    const h = 0.5 + Math.random() * 0.25;
+    const d = 0.7;
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), lam(randColor()));
+    mesh.position.set((Math.random() - 0.5) * LIMIT * 2, h / 2, -48);
+    scene.add(mesh);
+    rolling.push({ mesh, w, h, d, vz: Math.min(22, 12 + elapsed * 0.1) });
+  }
+
+  // ---------- 状態 ----------
+  const BEST_KEY = 'ballerina-dodge-3d-best';
+  let best = 0;
+  try { best = Number(localStorage.getItem(BEST_KEY) || 0); } catch (e) { best = 0; }
+
+  let state = 'ready';
+  let dancerX = 0, targetX = 0, jumpH = 0, jumpV = 0, vx = 0;
+  let score = 0, elapsed = 0, spawnT = 0, groundT = 1.5, shake = 0, clock = 0;
+  const keys = { left: false, right: false };
+
+  const clampX = x => Math.max(-LIMIT, Math.min(LIMIT, x));
+  const clampN = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+  function clearObjects() {
+    for (const f of falling) { scene.remove(f.mesh); f.mesh.geometry.dispose(); }
+    for (const g of rolling) { scene.remove(g.mesh); g.mesh.geometry.dispose(); }
+    falling = [];
+    rolling = [];
+  }
+
+  function reset() {
+    clearObjects();
+    dancerX = 0; targetX = 0;
+    jumpH = 0; jumpV = 0; vx = 0;
+    score = 0; elapsed = 0;
+    spawnT = 0; groundT = 1.5; shake = 0;
+    flash = 0;
+  }
+
+  function jump() {
+    if (state === 'playing' && jumpH === 0) jumpV = JUMP_V;
+  }
+
+  function startOrRestart() {
+    if (state === 'playing') return;
+    if (state === 'over' && flash > 0) return; // 稲妻の間はやり直しできない
+    reset();
+    state = 'playing';
+  }
+
+  function gameOver() {
+    state = 'over';
+    shake = 0.4;
+    flash = FLASH_TIME;
+    // ぶつかったときに振動（対応しているスマホのみ。iPhone の Safari は非対応）
+    try {
+      if (navigator.vibrate && matchMedia('(pointer: coarse)').matches) navigator.vibrate([120, 60, 220]);
+    } catch (e) { /* 振動できなくても遊べる */ }
+    const s = Math.floor(score);
+    if (s > best) {
+      best = s;
+      try { localStorage.setItem(BEST_KEY, String(best)); } catch (e) { /* 保存できなくても遊べる */ }
+    }
+  }
+
+  // ---------- 当たり判定 ----------
+  function hitFalling(f) {
+    const p = f.mesh.position;
+    const nx = clampN(p.x, dancerX - DX, dancerX + DX);
+    const ny = clampN(p.y, jumpH, jumpH + DH);
+    const nz = clampN(p.z, -DZ, DZ);
+    const dx = p.x - nx, dy = p.y - ny, dz = p.z - nz;
+    return dx * dx + dy * dy + dz * dz < f.r * f.r * 0.8;
+  }
+
+  function hitRolling(g) {
+    const p = g.mesh.position;
+    const zMin = p.z - g.d / 2, zMax = p.z + g.d / 2;
+    const overlapZ = zMax > -DZ && zMin < DZ;
+    const overlapX = Math.abs(p.x - dancerX) < g.w / 2 + DX;
+    return overlapZ && overlapX && jumpH < g.h + 0.05; // 足が箱の上より低ければぶつかる
+  }
+
+  // ---------- 更新 ----------
+  function update(dt) {
+    if (state !== 'playing') return;
+
+    elapsed += dt;
+    score += dt * 10;
+
+    if (keys.left) targetX -= SPEED * dt;
+    if (keys.right) targetX += SPEED * dt;
+    targetX = clampX(targetX);
+    const prevX = dancerX;
+    dancerX += (targetX - dancerX) * Math.min(1, dt * 14);
+    vx = dt > 0 ? (dancerX - prevX) / dt : 0;
+
+    // ジャンプ
+    if (jumpH > 0 || jumpV > 0) {
+      jumpV -= GRAVITY * dt;
+      jumpH += jumpV * dt;
+      if (jumpH <= 0) { jumpH = 0; jumpV = 0; }
+    }
+
+    // 出現
+    spawnT -= dt;
+    if (spawnT <= 0) {
+      spawnFalling();
+      spawnT = Math.max(0.4, 1.1 - elapsed * 0.01) * (0.6 + Math.random() * 0.8);
+    }
+    groundT -= dt;
+    if (groundT <= 0) {
+      spawnRolling();
+      groundT = Math.max(1.1, 2.4 - elapsed * 0.02) * (0.7 + Math.random() * 0.6);
+    }
+
+    // 移動
+    for (const f of falling) {
+      f.mesh.position.y -= f.vy * dt;
+      f.mesh.rotation.x += dt * 2;
+      f.mesh.rotation.y += dt * 1.3;
+    }
+    for (const g of rolling) g.mesh.position.z += g.vz * dt;
+
+    // 画面外のものを片付ける
+    falling = falling.filter(f => {
+      if (f.mesh.position.y < -1) { scene.remove(f.mesh); f.mesh.geometry.dispose(); return false; }
+      return true;
+    });
+    rolling = rolling.filter(g => {
+      if (g.mesh.position.z > 3) { scene.remove(g.mesh); g.mesh.geometry.dispose(); return false; }
+      return true;
+    });
+
+    // 衝突
+    for (const f of falling) if (hitFalling(f)) { gameOver(); return; }
+    for (const g of rolling) if (hitRolling(g)) { gameOver(); return; }
+
+    if (shake > 0) shake -= dt;
+  }
+
+  // ---------- 描画 ----------
+  function updateDancer(t) {
+    const air = jumpH > 0.01;
+    const sway = Math.sin(t * 3) * 0.15;
+    dancer.position.set(dancerX, jumpH, 0);
+    body.rotation.z = clampN(-vx * 0.03, -0.2, 0.2);
+    body.rotation.x = state === 'over' ? 0.5 : 0;
+    for (const a of arms) {
+      // 腕は左右とも外側へ開く。ジャンプ中は高く上げる
+      if (air) a.pivot.rotation.z = a.side * 2.6;
+      else a.pivot.rotation.z = a.side * 0.3 + sway;
+    }
+    const s = 1 - Math.min(jumpH, 1.5) * 0.25;
+    shadow.position.x = dancerX;
+    shadow.scale.set(s, s, 1);
+    shadow.material.opacity = 0.3 * s;
+  }
+
+  function render(t) {
+    camera.position.x = dancerX * 0.35;
+    camera.position.y = 5;
+    camera.lookAt(dancerX * 0.4, 3.2, 0);
+    if (shake > 0) {
+      camera.position.x += (Math.random() - 0.5) * 0.3;
+      camera.position.y += (Math.random() - 0.5) * 0.3;
+    }
+    spot.position.x = dancerX * 0.5;
+    updateDancer(t);
+
+    // 稲妻の光：背景を白く染め、スポットライトを強める
+    const f = Math.max(0, flash / FLASH_TIME);
+    scene.background.copy(BG_BASE).lerp(BG_FLASH, f * 0.85);
+    scene.fog.color.copy(scene.background);
+    spot.intensity = 1.5 + f * 6;
+    updateBolts(f);
+
+    renderer.render(scene, camera);
+  }
+
+  // ---------- 表示（HUD とメニュー） ----------
+  let lastMenu = '';
+  function updateUI() {
+    scoreEl.textContent = 'スコア ' + Math.floor(score);
+    bestEl.textContent = 'ベスト ' + best;
+    // 稲妻の間はメニューを出さない
+    const key = state === 'over' && flash > 0 ? 'flash' : state;
+    if (key !== lastMenu) {
+      lastMenu = key;
+      if (key === 'ready') {
+        menuEl.style.display = 'flex';
+        titleEl.textContent = 'バレリーナのよけゲーム';
+        linesEl.innerHTML = '<p>← → キー / A D キー で移動</p><p>↑ キー / W キー / スペース / タップ で ジャンプ</p><p>タップ または スペースキーで スタート</p>';
+      } else if (key === 'over') {
+        menuEl.style.display = 'flex';
+        titleEl.textContent = 'ゲームオーバー';
+        linesEl.innerHTML = '<p>スコア ' + Math.floor(score) + '　ベスト ' + best + '</p><p>タップ または スペースキーで もう一度</p>';
+      } else {
+        menuEl.style.display = 'none';
+      }
+    }
+  }
+
+  // ---------- 入力 ----------
+  const keyMap = { ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right' };
+  window.addEventListener('keydown', e => {
+    if (keyMap[e.code]) { keys[keyMap[e.code]] = true; e.preventDefault(); }
+    if (e.code === 'ArrowUp' || e.code === 'KeyW') { e.preventDefault(); if (!e.repeat) jump(); }
+    if (e.code === 'Space' || e.code === 'Enter') {
+      e.preventDefault();
+      if (state === 'playing') { if (!e.repeat) jump(); }
+      else startOrRestart();
+    }
+  });
+  window.addEventListener('keyup', e => { if (keyMap[e.code]) keys[keyMap[e.code]] = false; });
+
+  // 画面上の横位置を舞台の横位置に変換する
+  function pointerToX(clientX) {
+    const rect = canvas.getBoundingClientRect();
+    const ratio = (clientX - rect.left) / rect.width;
+    return clampX((ratio - 0.5) * LIMIT * 2);
+  }
+  // メニューの上からでも操作できるように、枠全体で受け取る
+  const wrap = document.getElementById('wrap');
+  wrap.addEventListener('pointermove', e => {
+    if (state === 'playing') targetX = pointerToX(e.clientX);
+  });
+  wrap.addEventListener('pointerdown', e => {
+    if (state !== 'playing') { startOrRestart(); return; }
+    targetX = pointerToX(e.clientX);
+    jump();
+  });
+
+  // ---------- ループ ----------
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    clock += dt;
+    flash = Math.max(0, flash - dt);
+    update(dt);
+    render(clock);
+    updateUI();
+    requestAnimationFrame(frame);
+  }
+  reset();
+  requestAnimationFrame(frame);
+})();
+
+// オフライン対応（https やローカルで開いたときだけ有効）
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  navigator.serviceWorker.register('sw.js').catch(() => { /* 登録できなくても遊べる */ });
+}
+</script>
+</body>
+</html>
