@@ -23,7 +23,7 @@
   #hud { position: absolute; left: 14px; top: 12px; color: #fff; pointer-events: none; text-shadow: 0 1px 3px rgba(0,0,0,.5); }
   #score { font-size: 22px; font-weight: bold; }
   #best { font-size: 14px; opacity: .75; }
-  #menu { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  #menu { position: absolute; inset: 0; pointer-events: none; display: flex; flex-direction: column; align-items: center; justify-content: center;
           background: rgba(10,6,20,.6); color: #fff; text-align: center; padding: 20px; box-sizing: border-box; }
   #menu h1 { font-size: 30px; margin: 0 0 16px; }
   #menu p { margin: 6px 0; font-size: 16px; }
@@ -388,10 +388,12 @@
     const ratio = (clientX - rect.left) / rect.width;
     return clampX((ratio - 0.5) * LIMIT * 2);
   }
-  canvas.addEventListener('pointermove', e => {
+  // メニューの上からでも操作できるように、枠全体で受け取る
+  const wrap = document.getElementById('wrap');
+  wrap.addEventListener('pointermove', e => {
     if (state === 'playing') targetX = pointerToX(e.clientX);
   });
-  canvas.addEventListener('pointerdown', e => {
+  wrap.addEventListener('pointerdown', e => {
     if (state !== 'playing') { startOrRestart(); return; }
     targetX = pointerToX(e.clientX);
     jump();
