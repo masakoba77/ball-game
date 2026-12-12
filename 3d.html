@@ -168,6 +168,47 @@
   shadow.position.y = 0.01;
   scene.add(shadow);
 
+  // ---------- 稲妻（ぶつかった瞬間に一瞬光る） ----------
+  const BOLT_POINTS = 12;
+  const BOLT_COUNT = 3;
+  const bolts = [];
+  for (let k = 0; k < BOLT_COUNT; k++) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(BOLT_POINTS * 3), 3));
+    const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: k === 0 ? 0xffffff : 0xcfe9ff }));
+    line.frustumCulled = false;
+    line.visible = false;
+    line.position.x = (k - 1) * 0.03; // 少しずらして太く見せる
+    scene.add(line);
+    bolts.push(line);
+  }
+  const BG_BASE = new THREE.Color(0x2a1d4a);
+  const BG_FLASH = new THREE.Color(0xf4f8ff);
+  const FLASH_TIME = 0.45;   // 稲妻が見えている時間（秒）
+  let flash = 0;
+
+  // f は光の強さ（1 → 0）。ギザギザの線を毎フレーム作り直す
+  function updateBolts(f) {
+    for (const line of bolts) {
+      const visible = f > 0 && Math.random() < 0.75; // ちらつかせる
+      line.visible = visible;
+      if (!visible) continue;
+      const pos = line.geometry.attributes.position.array;
+      const topX = dancerX + (Math.random() - 0.5) * 4;
+      const topY = 12;
+      const botX = dancerX;
+      const botY = jumpH + 2.2;
+      for (let i = 0; i < BOLT_POINTS; i++) {
+        const t = i / (BOLT_POINTS - 1);
+        const edge = i === 0 || i === BOLT_POINTS - 1;
+        pos[i * 3] = topX + (botX - topX) * t + (edge ? 0 : (Math.random() - 0.5) * 0.8);
+        pos[i * 3 + 1] = topY + (botY - topY) * t;
+        pos[i * 3 + 2] = edge ? 0 : (Math.random() - 0.5) * 0.3;
+      }
+      line.geometry.attributes.position.needsUpdate = true;
+    }
+  }
+
   // ---------- 障害物 ----------
   const COLORS = [0x7a6c8f, 0x5f8fa3, 0xa2785b, 0x8b5e83, 0x6c8c6a];
   const randColor = () => COLORS[Math.floor(Math.random() * COLORS.length)];
@@ -218,6 +259,7 @@
     jumpH = 0; jumpV = 0; vx = 0;
     score = 0; elapsed = 0;
     spawnT = 0; groundT = 1.5; shake = 0;
+    flash = 0;
   }
 
   function jump() {
@@ -226,6 +268,7 @@
 
   function startOrRestart() {
     if (state === 'playing') return;
+    if (state === 'over' && flash > 0) return; // 稲妻の間はやり直しできない
     reset();
     state = 'playing';
   }
@@ -233,6 +276,7 @@
   function gameOver() {
     state = 'over';
     shake = 0.4;
+    flash = FLASH_TIME;
     const s = Math.floor(score);
     if (s > best) {
       best = s;
@@ -344,6 +388,14 @@
     }
     spot.position.x = dancerX * 0.5;
     updateDancer(t);
+
+    // 稲妻の光：背景を白く染め、スポットライトを強める
+    const f = Math.max(0, flash / FLASH_TIME);
+    scene.background.copy(BG_BASE).lerp(BG_FLASH, f * 0.85);
+    scene.fog.color.copy(scene.background);
+    spot.intensity = 1.5 + f * 6;
+    updateBolts(f);
+
     renderer.render(scene, camera);
   }
 
@@ -352,14 +404,15 @@
   function updateUI() {
     scoreEl.textContent = 'スコア ' + Math.floor(score);
     bestEl.textContent = 'ベスト ' + best;
-    let key = state;
+    // 稲妻の間はメニューを出さない
+    const key = state === 'over' && flash > 0 ? 'flash' : state;
     if (key !== lastMenu) {
       lastMenu = key;
-      if (state === 'ready') {
+      if (key === 'ready') {
         menuEl.style.display = 'flex';
         titleEl.textContent = 'バレリーナのよけゲーム';
         linesEl.innerHTML = '<p>← → キー / A D キー で移動</p><p>↑ キー / W キー / スペース / タップ で ジャンプ</p><p>タップ または スペースキーで スタート</p>';
-      } else if (state === 'over') {
+      } else if (key === 'over') {
         menuEl.style.display = 'flex';
         titleEl.textContent = 'ゲームオーバー';
         linesEl.innerHTML = '<p>スコア ' + Math.floor(score) + '　ベスト ' + best + '</p><p>タップ または スペースキーで もう一度</p>';
@@ -405,6 +458,7 @@
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
     clock += dt;
+    flash = Math.max(0, flash - dt);
     update(dt);
     render(clock);
     updateUI();
