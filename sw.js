@@ -1,8 +1,9 @@
 // オフラインでも遊べるように、アプリの本体ファイルをキャッシュする
-const CACHE = 'ballerina-dodge-v2';
+const CACHE = 'ballerina-dodge-v3';
 const FILES = [
   './',
   './index.html',
+  './3d.html',
   './manifest.webmanifest',
   './icon-192.png',
   './icon-512.png',
