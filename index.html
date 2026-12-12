@@ -4,6 +4,13 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
 <title>バレリーナのよけゲーム</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="theme-color" content="#1b1430">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="バレリーナ">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="claude:search" content="バレリーナを左右に動かしてジャンプし、上から落ちてくる障害物や床を転がる小道具をよけるアーケード風ゲーム。キーボード、マウス、タッチで操作し、スコアとベストスコアを競う。舞台と白鳥の湖風の雰囲気。避けゲーム、ドッジゲーム、ballet dodge game。">
 <style>
   html, body {
@@ -449,6 +456,11 @@
   }
   requestAnimationFrame(frame);
 })();
+
+// オフライン対応（https やローカルで開いたときだけ有効）
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  navigator.serviceWorker.register('sw.js').catch(() => { /* 登録できなくても遊べる */ });
+}
 </script>
 </body>
 </html>
